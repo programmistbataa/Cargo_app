@@ -1,16 +1,22 @@
 import 'package:flutter/material.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'auth_screen.dart';
 import 'db.dart';
 import 'detail_screen.dart';
+import 'firebase_options.dart';
 import 'home_screen.dart';
 import 'rules.dart';
 import 'state.dart';
+import 'theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await Firebase.initializeApp(
+    options: DefaultFirebaseOptions.currentPlatform,
+  );
   final auth = Auth(await Repo.open(), await SharedPreferences.getInstance());
   await auth.restore();
 
@@ -39,5 +45,10 @@ Future<void> main() async {
     ],
   );
   runApp(ChangeNotifierProvider.value(
-      value: auth, child: MaterialApp.router(routerConfig: router)));
+      value: auth,
+      child: MaterialApp.router(
+        debugShowCheckedModeBanner: false,
+        theme: CargoTheme.dark,
+        routerConfig: router,
+      )));
 }

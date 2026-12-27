@@ -1,6 +1,8 @@
 ﻿import 'dart:convert';
 import 'dart:math';
+import 'package:cloud_firestore/cloud_firestore.dart' hide Transaction;
 import 'package:crypto/crypto.dart';
+import 'package:firebase_auth/firebase_auth.dart' as firebase_auth;
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 import 'rules.dart';
@@ -11,9 +13,11 @@ class User {
   User(DbRow r)
       : id = r['id'] as int,
         name = r['name'] as String,
+        phone = r['phone'] as String,
         isAdmin = r['role'] == 'admin';
   final int id;
   final String name;
+  final String phone;
   final bool isAdmin;
 }
 
@@ -66,6 +70,11 @@ class Repo {
     return r.isEmpty ? null : User(r.first);
   }
 
+  Future<User?> userByPhone(String phone) async {
+    final r = await db.query('users', where: 'phone = ?', whereArgs: [phone]);
+    return r.isEmpty ? null : User(r.first);
+  }
+
   Future<User> login(String phone, String password) async {
     final r = await db.query('users', where: 'phone = ?', whereArgs: [phone]);
     if (r.isEmpty ||
@@ -76,6 +85,7 @@ class Repo {
   }
 
   Future<User> register(String name, String phone, String password) async {
+    if (phone == '99999999') throw 'Туршилтын админы утсыг бүртгэх боломжгүй';
     try {
       final id = await db.insert(
           'users', _userRow(name, phone, password, 'user'));
@@ -107,6 +117,15 @@ class Repo {
       'track': track.toUpperCase(),
       'description': description.trim(),
     };
+    String? oldTrack;
+    if (id != null) {
+      final old = await db.query('cargo',
+          columns: ['track'],
+          where: 'id = ? AND owner_id = ? AND status = ?',
+          whereArgs: [id, u.id, Status.registered.index]);
+      if (old.isEmpty) throw 'Засах боломжгүй';
+      oldTrack = old.first['track'] as String;
+    }
     try {
       await db.transaction((t) async {
         if (id == null) {
@@ -124,13 +143,23 @@ class Repo {
       if (e.isUniqueConstraintError()) throw 'Трак код бүртгэлтэй байна';
       rethrow;
     }
+    final cargoId = id ?? await _cargoIdForTrack(values['track'] as String);
+    await _syncCargo((await list(u, id: cargoId)).first, oldTrack: oldTrack);
   }
 
   Future<void> delete(User u, int id) async {
+    final cargo = await list(u, id: id);
+    if (cargo.isEmpty || cargo.first['status'] != Status.registered.index) {
+      throw 'Устгах боломжгүй';
+    }
     final n = await db.delete('cargo',
         where: 'id = ? AND owner_id = ? AND status = ?',
         whereArgs: [id, u.id, Status.registered.index]);
     if (n == 0) throw 'Устгах боломжгүй';
+    await FirebaseFirestore.instance
+        .collection('cargo')
+        .doc(cargo.first['track'] as String)
+        .delete();
   }
 
   Future<void> weigh(User u, int id, double kg) async {
@@ -139,6 +168,7 @@ class Repo {
         where: 'id = ? AND status = ?',
         whereArgs: [id, Status.warehouse.index]);
     if (n == 0) throw 'Зөвхөн агуулахад жинлэнэ';
+    await _syncCargo((await list(u, id: id)).first);
   }
 
   Future<void> advance(User u, int id) async {
@@ -154,7 +184,87 @@ class Repo {
           where: 'id = ?', whereArgs: [id]);
       await _log(t, id, to);
     });
+    await _syncCargo((await list(u, id: id)).first);
   }
+
+  Future<int> _cargoIdForTrack(String track) async {
+    final rows = await db.query('cargo',
+        columns: ['id'], where: 'track = ?', whereArgs: [track]);
+    if (rows.isEmpty) throw 'Ачаа олдсонгүй';
+    return rows.first['id'] as int;
+  }
+
+  Future<void> syncProfile(User user) async {
+    final uid = firebase_auth.FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) throw 'Firebase хэрэглэгч нэвтрээгүй байна';
+    final ref = FirebaseFirestore.instance.collection('users').doc(uid);
+    final profile = await ref.get();
+    if (!profile.exists) {
+      await ref.set({
+        'name': user.name,
+        'phone': user.phone,
+        'role': 'user',
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    } else {
+      await ref.update({'name': user.name, 'phone': user.phone});
+    }
+  }
+
+  Future<bool> cloudProfileIsAdmin() async {
+    final uid = firebase_auth.FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return false;
+    final profile = await FirebaseFirestore.instance
+        .collection('users')
+        .doc(uid)
+        .get();
+    return profile.data()?['role'] == 'admin';
+  }
+
+  Future<void> _syncCargo(DbRow cargo, {String? oldTrack}) async {
+    final authUser = firebase_auth.FirebaseAuth.instance.currentUser;
+    if (authUser == null) throw 'Firebase хэрэглэгч нэвтрээгүй байна';
+    final phone = cargo['phone'] as String;
+    var ownerUid = authUser.uid;
+    if (authUser.email != _firebaseEmail(phone)) {
+      final matches = await FirebaseFirestore.instance
+          .collection('users')
+          .where('phone', isEqualTo: phone)
+          .limit(1)
+          .get();
+      if (matches.docs.isEmpty) {
+        throw 'Ачаа эзэмшигч Firebase-д бүртгэлгүй байна';
+      }
+      ownerUid = matches.docs.first.id;
+    }
+    final historyRows = await history(cargo['id'] as int);
+    final data = <String, Object?>{
+      'localId': cargo['id'],
+      'track': cargo['track'],
+      'description': cargo['description'],
+      'ownerUid': ownerUid,
+      'ownerName': cargo['name'],
+      'ownerPhone': phone,
+      'status': cargo['status'],
+      'weight': cargo['weight'],
+      'price': cargo['price'],
+      'history': historyRows
+          .map((row) => {'status': row['status'], 'at': row['at']})
+          .toList(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    };
+    final collection = FirebaseFirestore.instance.collection('cargo');
+    final newTrack = cargo['track'] as String;
+    final batch = FirebaseFirestore.instance.batch();
+    if (oldTrack != null && oldTrack != newTrack) {
+      batch.delete(collection.doc(oldTrack));
+    }
+    batch.set(collection.doc(newTrack), data, SetOptions(merge: true));
+    await batch.commit();
+  }
+
+  static String _firebaseEmail(String phone) =>
+      '$phone@cargo-app-e3cba.firebaseapp.com';
 
   Future<void> _log(Transaction t, int id, Status s) => t.insert('history',
       {'cargo_id': id, 'status': s.index, 'at': DateTime.now().toIso8601String()});

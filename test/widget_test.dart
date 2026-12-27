@@ -7,6 +7,6 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: AuthScreen()));
     await tester.tap(find.byType(FilledButton));
     await tester.pump();
-    expect(find.text('8 оронтой, 6–9-өөр эхэлнэ'), findsOneWidget);
+    expect(find.text('Утас 8 оронтой, 6–9-өөр эхэлнэ'), findsOneWidget);
   });
 }

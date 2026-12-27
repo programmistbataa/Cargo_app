@@ -1,0 +1,54 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return signedIn()
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    function isOwner(data) {
+      return signedIn() && data.ownerUid == request.auth.uid;
+    }
+
+    match /users/{userId} {
+      allow create: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.role == 'user';
+      allow read: if signedIn() && (request.auth.uid == userId || isAdmin());
+      allow update: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'phone']);
+      allow delete: if false;
+    }
+
+    match /cargo/{track} {
+      allow create: if signedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'user'
+        && request.resource.data.track == track
+        && request.resource.data.status == 0;
+      allow read: if isAdmin() || isOwner(resource.data);
+      allow update: if (
+          isOwner(resource.data)
+          && resource.data.status == 0
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.status == 0
+          && request.resource.data.track == track
+          && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['track', 'description', 'updatedAt'])
+        ) || (
+          isAdmin()
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.track == track
+          && request.resource.data.status >= resource.data.status
+          && request.resource.data.status <= resource.data.status + 1
+        );
+      allow delete: if isOwner(resource.data) && resource.data.status == 0;
+    }
+  }
+}
