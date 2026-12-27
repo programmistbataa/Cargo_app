@@ -1,49 +1,43 @@
 import 'package:flutter/material.dart';
-
-import 'data/app_database.dart';
+import 'package:go_router/go_router.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'auth_screen.dart';
+import 'db.dart';
+import 'detail_screen.dart';
+import 'home_screen.dart';
+import 'rules.dart';
+import 'state.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await AppDatabase.instance;
-  runApp(const CargoApp());
-}
+  final auth = Auth(await Repo.open(), await SharedPreferences.getInstance());
+  await auth.restore();
 
-class CargoApp extends StatelessWidget {
-  const CargoApp({super.key});
+  Widget home() => ChangeNotifierProvider(
+      create: (c) => CargoList(auth.repo, auth.user!),
+      child: const HomeScreen());
+  GoRoute homeRoute(String path) =>
+      GoRoute(path: path, builder: (c, s) => home(), routes: [
+        GoRoute(
+            path: 'cargo/:id',
+            builder: (c, s) =>
+                DetailScreen(int.tryParse(s.pathParameters['id']!) ?? -1)),
+      ]);
 
-  @override
-  Widget build(BuildContext context) {
-    const blue = Color(0xFF1E45A8);
-    return MaterialApp(
-      title: 'CARGO',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: blue, primary: blue),
-        scaffoldBackgroundColor: const Color(0xFFF5F7FB),
-        inputDecorationTheme: const InputDecorationTheme(
-          border: OutlineInputBorder(),
-        ),
-        filledButtonTheme: FilledButtonThemeData(
-          style: FilledButton.styleFrom(
-            minimumSize: const Size.fromHeight(48),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(8),
-            ),
-          ),
-        ),
-      ),
-      home: const Scaffold(
-        body: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.inventory_2, size: 72, color: blue),
-              SizedBox(height: 12),
-              Text('CARGO', style: TextStyle(fontSize: 28)),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+  final router = GoRouter(
+    initialLocation: '/login',
+    refreshListenable: auth,
+    redirect: (c, s) => redirectFor(auth.user?.isAdmin, s.uri.path),
+    routes: [
+      GoRoute(path: '/login', builder: (c, s) => const AuthScreen()),
+      GoRoute(
+          path: '/register',
+          builder: (c, s) => const AuthScreen(register: true)),
+      homeRoute('/user'),
+      homeRoute('/admin'),
+    ],
+  );
+  runApp(ChangeNotifierProvider.value(
+      value: auth, child: MaterialApp.router(routerConfig: router)));
 }

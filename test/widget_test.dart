@@ -1,9 +1,12 @@
-import 'package:cargo_app/main.dart';
+import 'package:cargo/auth_screen.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  testWidgets('апп нээгдэхэд нэр харагдана', (tester) async {
-    await tester.pumpWidget(const CargoApp());
-    expect(find.text('CARGO'), findsOneWidget);
+  testWidgets('хоосон форм алдаа харуулна', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: AuthScreen()));
+    await tester.tap(find.byType(FilledButton));
+    await tester.pump();
+    expect(find.text('8 оронтой, 6–9-өөр эхэлнэ'), findsOneWidget);
   });
 }
